@@ -1,5 +1,5 @@
 #!/bin/bash
 
-for p in ../bakapatches/*.patch; do
-    patch -p1 < "$p"
+for p in ../irmpatches/*.patch; do
+    patch -p1 --dry-run < "$p"
 done

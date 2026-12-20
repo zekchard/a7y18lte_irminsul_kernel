@@ -7,5 +7,5 @@ cp arch/arm64/boot/Image ../AIK-Linux-v3.8-ALL2/AIK-Linux/split_img/a7y18lte.img
 
 ../AIK-Linux-v3.8-ALL2/AIK-Linux/repackimg.sh
 
-mv ../AIK-Linux-v3.8-ALL2/AIK-Linux/image-new.img ../AIK-Linux-v3.8-ALL2/AIK-Linux/imgs/IrminsulKernel_$(date +%m%d%Y_%H%M%S).img
+mv ../AIK-Linux-v3.8-ALL2/AIK-Linux/image-new.img ../AIK-Linux-v3.8-ALL2/AIK-Linux/imgs/Irminsul_$(date +%m%d%Y_%H%M%S).img
 

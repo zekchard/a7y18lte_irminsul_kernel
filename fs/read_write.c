@@ -20,6 +20,9 @@
 
 #include <asm/uaccess.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/jump_label.h>
+#endif
 
 typedef ssize_t (*io_fn_t)(struct file *, char __user *, size_t, loff_t *);
 typedef ssize_t (*iter_fn_t)(struct kiocb *, struct iov_iter *);
@@ -563,7 +566,13 @@ static inline void file_pos_write(struct file *file, loff_t pos)
 }
 
 #if defined(CONFIG_KSU_MANUAL_HOOK) && !defined(CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK)
-extern bool ksu_init_rc_hook __read_mostly;
+#define KSU_RW_CONCAT_(a, b) a##b
+#define KSU_RW_CONCAT(a, b) KSU_RW_CONCAT_(a, b)
+extern bool KSU_RW_CONCAT(ksu_init_rc_, hook) __read_mostly;
+extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,
+				char __user **buf_ptr, size_t *count_ptr);
+#elif defined(CONFIG_KSU_SUSFS)
+extern struct static_key_true ksu_is_init_rc_hook_enabled;
 extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,
 				char __user **buf_ptr, size_t *count_ptr);
 #endif
@@ -574,7 +583,10 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 	ssize_t ret = -EBADF;
 
 #if defined(CONFIG_KSU_MANUAL_HOOK) && !defined(CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK)
-	if (unlikely(ksu_init_rc_hook))
+	if (unlikely(KSU_RW_CONCAT(ksu_init_rc_, hook)))
+		ksu_handle_sys_read(fd, &buf, &count);
+#elif defined(CONFIG_KSU_SUSFS)
+	if (static_branch_likely(&ksu_is_init_rc_hook_enabled))
 		ksu_handle_sys_read(fd, &buf, &count);
 #endif
 	if (f.file) {

@@ -27,6 +27,9 @@
 #include <linux/device.h>
 #include <linux/mutex.h>
 #include <linux/rcupdate.h>
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/jump_label.h>
+#endif
 #include "input-compat.h"
 
 #if !defined(CONFIG_INPUT_BOOSTER) // Input Booster +
@@ -853,9 +856,15 @@ void input_booster_init()
  * axis, etc.
  */
 #if defined(CONFIG_KSU_MANUAL_HOOK) && !defined(CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK)
-extern bool ksu_input_hook __read_mostly;
+#define KSU_INPUT_CONCAT_(a, b) a##b
+#define KSU_INPUT_CONCAT(a, b) KSU_INPUT_CONCAT_(a, b)
+extern bool KSU_INPUT_CONCAT(ksu_input_, hook) __read_mostly;
 extern __attribute__((cold)) int ksu_handle_input_handle_event(
 			unsigned int *type, unsigned int *code, int *value);
+#elif defined(CONFIG_KSU_SUSFS)
+extern struct static_key_true ksu_is_input_hook_enabled;
+extern int ksu_handle_input_handle_event(unsigned int *type,
+			unsigned int *code, int *value);
 #endif
 
 void input_event(struct input_dev *dev,
@@ -865,7 +874,10 @@ void input_event(struct input_dev *dev,
 	int idx;
 
 #if defined(CONFIG_KSU_MANUAL_HOOK) && !defined(CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK)
-	if (unlikely(ksu_input_hook))
+	if (unlikely(KSU_INPUT_CONCAT(ksu_input_, hook)))
+		ksu_handle_input_handle_event(&type, &code, &value);
+#elif defined(CONFIG_KSU_SUSFS)
+	if (static_branch_likely(&ksu_is_input_hook_enabled))
 		ksu_handle_input_handle_event(&type, &code, &value);
 #endif
 
