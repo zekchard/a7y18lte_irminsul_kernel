@@ -26,6 +26,16 @@ config ZRAM_WRITEBACK
 
 	 See Documentation/blockdev/zram.txt for more information.
 
+config ZRAM_MULTI_COMP
+	bool "Enable multiple compression streams"
+	depends on ZRAM
+	help
+	  This enables multiple compression streams so that ZRAM can use
+	  higher-priority secondary compressors when a page does not
+	  compress well with the primary compressor.
+
+	  See Documentation/blockdev/zram.txt for more information.
+
 config ZRAM_MEMORY_TRACKING
 	bool "Track zRam block status"
 	depends on ZRAM && DEBUG_FS

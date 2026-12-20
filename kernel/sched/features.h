@@ -70,6 +70,42 @@ SCHED_FEAT(LB_MIN, false)
 SCHED_FEAT(ATTACH_AGE_LOAD, true)
 
 /*
+ * Advance detach_tasks()' scan window by rotating the examined block to the
+ * tail of cfs_tasks, instead of moving each rejected task there one by one.
+ *
+ * Both schemes give the same coverage -- a later balance pass resumes where
+ * the previous one stopped -- but the per-reject move costs one list
+ * operation per rejected task under rq_lock, where a block rotation costs
+ * one per scan.  It also keeps the list order independent of migration
+ * outcome, which the per-reject move does not.
+ *
+ * Turn off to get the upstream per-reject list_move_tail() behaviour.
+ */
+SCHED_FEAT(LB_ROTATE_BLOCK, true)
+
+/*
+ * Compare a migration candidate's cost against the remaining imbalance budget
+ * directly for an idle destination, instead of accepting the first candidate
+ * within the upstream one-half overshoot allowance.
+ *
+ * When the balance pulls into an idle CPU, a candidate that fits the budget is
+ * accepted immediately.  A candidate that overshoots but still shrinks the
+ * imbalance (cost < 2 * imbalance) is remembered as a concession candidate;
+ * if the scan admits nothing at all, detach_tasks() concedes to the cheapest
+ * such candidate so the balance still makes progress.  This asks the
+ * candidates actually present instead of depending on scan position, and
+ * limits the fallback to overshoots that cannot bounce the task straight back.
+ *
+ * Applies only when the balance pulls into an idle CPU (env->idle !=
+ * CPU_NOT_IDLE) and was not redirected to another destination CPU.  A busy
+ * destination gains nothing from an overshoot and keeps the baseline
+ * load <= 2 * imbalance rule.
+ *
+ * Turn off to get the baseline (load / 2) <= imbalance comparison everywhere.
+ */
+SCHED_FEAT(LB_CONCEDE_CHEAPEST, true)
+
+/*
  * Energy aware scheduling. Use platform energy model to guide scheduling
  * decisions optimizing for energy efficiency.
  */
