@@ -273,8 +273,27 @@ struct tcp_sock {
 		u8 advanced; /* mstamp advanced since last lost marking */
 		u8 reord;    /* reordering detected */
 	} rack;
+
+	/* Delivery rate sampling state */
+	u64	tcp_mstamp;	/* most recent packet received/sent (usec) */
+	u64	tcp_clock_cache; /* cache last tcp_clock_ns() */
+	u64	tcp_wstamp_ns;	/* departure time for next sent data packet */
+	u32	delivered;	/* Total data packets delivered incl. rexmits */
+	u32	delivered_ce;	/* Like the above but only ECE marked packets */
+	u32	lost;		/* Total data packets lost incl. rexmits */
+	u32	app_limited;	/* limited until "delivered" reaches this val */
+	u64	first_tx_mstamp; /* start of window send phase (usec) */
+	u64	delivered_mstamp; /* time we reached "delivered" (usec) */
+	u32	rate_delivered;	/* saved rate sample: packets delivered */
+	u32	rate_interval_us; /* saved rate sample: time elapsed */
+
 	u16	advmss;		/* Advertised MSS			*/
 	u8	unused;
+	u8	rate_app_limited:1, /* rate_{delivered,interval_us} limited? */
+		fast_ack_mode:2, /* which fast ack mode ? */
+		tlp_orig_data_app_limited:1, /* app-limited before TLP rtx? */
+		is_sack_reneg:1, /* in recovery from loss with SACK reneg? */
+		unused2:3;
 	u8	nonagle     : 4,/* Disable Nagle algorithm?             */
 		thin_lto    : 1,/* Use linear timeouts for thin streams */
 		thin_dupack : 1,/* Fast retransmit on first dupack      */
