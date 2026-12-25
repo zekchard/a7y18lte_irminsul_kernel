@@ -1121,6 +1121,59 @@ struct eas_stats {
 	u64 cas_count;
 };
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+/*
+ * State shared by every CPU of one sched_domain instance.
+ *
+ * Backport of the upstream struct of the same name: 4.4 keeps no per-domain
+ * shared object at all (its sd_data has only sd/sg/sgc), so this carries both
+ * the upstream refcount bookkeeping and the POC per-LLC idle bitmaps.  The
+ * whole thing is gated on CONFIG_SCHED_POC_SELECTOR so that a kernel built
+ * without POC is unaffected.
+ *
+ * One instance exists per cache-sharing domain, reached from every CPU in the
+ * domain via sd->shared and via the sd_llc_shared per-CPU pointer.
+ */
+struct sched_domain_shared {
+	atomic_t	ref;
+	atomic_t	nr_busy_cpus;
+
+	/*
+	 * POC Selector: per-LLC idle CPU tracking.
+	 */
+	u64		poc_llc_members;	/* bitmask of valid CPUs (relative to base) */
+	int		poc_cpu_base;		/* smallest CPU ID in this LLC */
+	u8		poc_affinity_shift;	/* bit shift for cpumask alignment */
+	bool		poc_fast_eligible;	/* true when LLC CPU count <= 64 */
+	bool		poc_cluster_valid;	/* true when cluster mask is usable */
+
+	/* SMT-only state; 4.4 builds without CONFIG_SCHED_SMT. */
+#ifdef CONFIG_SCHED_SMT
+	int		has_idle_cores;
+	int		nr_idle_scan;
+	u8		poc_smt_shift;		/* bit distance between SMT siblings */
+	u64		poc_primary_mask;	/* bitmask of core representative CPUs */
+#endif
+
+	/*
+	 * Lazy commit: reader-facing busy mask + pending bits.
+	 * Readers: single atomic64_read; idle = ~busy.
+	 * Writers: atomic_or / atomic64_set on the shared cacheline.
+	 */
+	atomic64_t	poc_busy_mask ____cacheline_aligned;
+	atomic64_t	poc_pending ____cacheline_aligned;	/* one bit per LLC CPU */
+
+	/*
+	 * Read-only lookup tables (written once at init).
+	 * Cacheline-aligned for exact prefetch targeting.
+	 */
+	u64		poc_cluster_mask[64] ____cacheline_aligned;
+#ifdef CONFIG_SCHED_SMT
+	u64		poc_smt_mask[64] ____cacheline_aligned;
+#endif /* CONFIG_SCHED_SMT */
+};
+#endif /* CONFIG_SCHED_POC_SELECTOR */
+
 struct sched_domain {
 	/* These fields must be setup */
 	struct sched_domain *parent;	/* top domain must be null terminated */
@@ -1192,6 +1245,10 @@ struct sched_domain {
 		struct rcu_head rcu;	/* used during destruction */
 	};
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/* Per-domain shared state, see struct sched_domain_shared. */
+	struct sched_domain_shared *shared;
+#endif
 	unsigned int span_weight;
 	/*
 	 * Span of all CPUs in this domain.
@@ -1227,7 +1284,18 @@ struct sd_data {
 	struct sched_domain **__percpu sd;
 	struct sched_group **__percpu sg;
 	struct sched_group_capacity **__percpu sgc;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	struct sched_domain_shared **__percpu sds;
+#endif
 };
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+/*
+ * Per-CPU view of the current cache-sharing domain's shared state, published
+ * by update_top_cache_domain().  POC reaches its per-LLC bitmaps through it.
+ */
+DECLARE_PER_CPU(struct sched_domain_shared *, sd_llc_shared);
+#endif
 
 struct sched_domain_topology_level {
 	sched_domain_mask_f mask;
@@ -1613,6 +1681,26 @@ struct tlbflush_unmap_batch {
 	bool writable;
 };
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+/* Learned WF_SYNC honesty of a waker, see kernel/sched/fair.c */
+struct poc_sync {
+	u64				mark;	/* times the pending sync wake, see poc_sync_flip() */
+	u16				hist;	/* last 16 resolved sync wakes, bit = 1: a lie */
+	u16				chain;	/* same 16, bit = 1: more sync wakes joined it */
+	u8				lie_log2;	/* log2 of how long a lie ran on, in ns, rounded up */
+	u8				on_waker_cpu:1;	/* pending wake's wakee on our CPU may preempt us */
+	u8				sampled:1;	/* hist holds at least one resolved sync wake */
+	u8				joined:1;	/* the pending wake has had others join it */
+	u8				explore:4;	/* preemptible handoffs, wraps: 0 = sample one */
+};
+
+/*
+ * a new task: 16 lies of 16us each, so it earns a handoff by 16 honest wakes;
+ * no chained wakes, as only an observed one should count
+ */
+#define POC_SYNC_INIT	((struct poc_sync){ .hist = 0xffff, .lie_log2 = 14 })
+#endif /* CONFIG_SCHED_POC_SELECTOR */
+
 struct task_struct {
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 	/*
@@ -1638,6 +1726,10 @@ struct task_struct {
 	struct task_struct *last_wakee;
 
 	int wake_cpu;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/* CPU the task ran on before prev, read by select_idle_sibling() */
+	int recent_used_cpu;
+#endif
 #endif
 	int on_rq;
 
@@ -1645,6 +1737,9 @@ struct task_struct {
 	unsigned int rt_priority;
 	const struct sched_class *sched_class;
 	struct sched_entity se;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	struct poc_sync			poc_sync;
+#endif
 	struct sched_rt_entity rt;
 #ifdef CONFIG_SCHED_USE_FLUID_RT
 	int victim_flag;

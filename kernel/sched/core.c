@@ -2298,6 +2298,10 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 	sched_fork_bore(p);
 #endif // CONFIG_SCHED_BORE
 	INIT_LIST_HEAD(&p->se.group_node);
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/* no history yet: treat the new task's sync wakes as lies until proven */
+	p->poc_sync = POC_SYNC_INIT;
+#endif
 /*
  * Load-tracking only depends on SMP, FAIR_GROUP_SCHED dependency below may be
  * removed when useful for applications beyond shares distribution (e.g.
@@ -3485,6 +3489,9 @@ static void __sched notrace __schedule(bool preempt)
 		rq->nr_switches++;
 		rq->curr = next;
 		++*switch_count;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		poc_sync_note_switch(prev, next);
+#endif
 
 		trace_sched_switch(preempt, prev, next);
 		rq = context_switch(rq, prev, next); /* unlocks the rq */
@@ -6338,6 +6345,9 @@ static void destroy_sched_domains(struct sched_domain *sd, int cpu)
 DEFINE_PER_CPU(struct sched_domain *, sd_llc);
 DEFINE_PER_CPU(int, sd_llc_size);
 DEFINE_PER_CPU(int, sd_llc_id);
+#ifdef CONFIG_SCHED_POC_SELECTOR
+DEFINE_PER_CPU(struct sched_domain_shared *, sd_llc_shared);
+#endif
 DEFINE_PER_CPU(struct sched_domain *, sd_numa);
 DEFINE_PER_CPU(struct sched_domain *, sd_busy);
 DEFINE_PER_CPU(struct sched_domain *, sd_asym);
@@ -6346,6 +6356,9 @@ static void update_top_cache_domain(int cpu)
 {
 	struct sched_domain *sd;
 	struct sched_domain *busy_sd = NULL;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	struct sched_domain_shared *sds = NULL;
+#endif
 	int id = cpu;
 	int size = 1;
 
@@ -6354,12 +6367,18 @@ static void update_top_cache_domain(int cpu)
 		id = cpumask_first(sched_domain_span(sd));
 		size = cpumask_weight(sched_domain_span(sd));
 		busy_sd = sd->parent; /* sd_busy */
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		sds = sd->shared;
+#endif
 	}
 	rcu_assign_pointer(per_cpu(sd_busy, cpu), busy_sd);
 
 	rcu_assign_pointer(per_cpu(sd_llc, cpu), sd);
 	per_cpu(sd_llc_size, cpu) = size;
 	per_cpu(sd_llc_id, cpu) = id;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	rcu_assign_pointer(per_cpu(sd_llc_shared, cpu), sds);
+#endif
 
 	sd = lowest_flag_domain(cpu, SD_NUMA);
 	rcu_assign_pointer(per_cpu(sd_numa, cpu), sd);
@@ -6738,6 +6757,11 @@ static void claim_allocations(int cpu, struct sched_domain *sd)
 
 	WARN_ON_ONCE(*per_cpu_ptr(sdd->sd, cpu) != sd);
 	*per_cpu_ptr(sdd->sd, cpu) = NULL;
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	if (atomic_read(&(*per_cpu_ptr(sdd->sds, cpu))->ref))
+		*per_cpu_ptr(sdd->sds, cpu) = NULL;
+#endif
 
 	if (atomic_read(&(*per_cpu_ptr(sdd->sg, cpu))->ref))
 		*per_cpu_ptr(sdd->sg, cpu) = NULL;
@@ -7215,6 +7239,12 @@ static int __sdt_alloc(const struct cpumask *cpu_map)
 		if (!sdd->sd)
 			return -ENOMEM;
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		sdd->sds = alloc_percpu(struct sched_domain_shared *);
+		if (!sdd->sds)
+			return -ENOMEM;
+#endif
+
 		sdd->sg = alloc_percpu(struct sched_group *);
 		if (!sdd->sg)
 			return -ENOMEM;
@@ -7227,6 +7257,9 @@ static int __sdt_alloc(const struct cpumask *cpu_map)
 			struct sched_domain *sd;
 			struct sched_group *sg;
 			struct sched_group_capacity *sgc;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			struct sched_domain_shared *sds;
+#endif
 
 			sd = kzalloc_node(sizeof(struct sched_domain) + cpumask_size(),
 					GFP_KERNEL, cpu_to_node(j));
@@ -7234,6 +7267,15 @@ static int __sdt_alloc(const struct cpumask *cpu_map)
 				return -ENOMEM;
 
 			*per_cpu_ptr(sdd->sd, j) = sd;
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			sds = kzalloc_node(sizeof(struct sched_domain_shared),
+					GFP_KERNEL, cpu_to_node(j));
+			if (!sds)
+				return -ENOMEM;
+
+			*per_cpu_ptr(sdd->sds, j) = sds;
+#endif
 
 			sg = kzalloc_node(sizeof(struct sched_group) + cpumask_size(),
 					GFP_KERNEL, cpu_to_node(j));
@@ -7274,6 +7316,10 @@ static void __sdt_free(const struct cpumask *cpu_map)
 				kfree(*per_cpu_ptr(sdd->sd, j));
 			}
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			if (sdd->sds)
+				kfree(*per_cpu_ptr(sdd->sds, j));
+#endif
 			if (sdd->sg)
 				kfree(*per_cpu_ptr(sdd->sg, j));
 			if (sdd->sgc)
@@ -7281,6 +7327,10 @@ static void __sdt_free(const struct cpumask *cpu_map)
 		}
 		free_percpu(sdd->sd);
 		sdd->sd = NULL;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		free_percpu(sdd->sds);
+		sdd->sds = NULL;
+#endif
 		free_percpu(sdd->sg);
 		sdd->sg = NULL;
 		free_percpu(sdd->sgc);
@@ -7297,6 +7347,27 @@ struct sched_domain *build_sched_domain(struct sched_domain_topology_level *tl,
 		return child;
 
 	cpumask_and(sched_domain_span(sd), cpu_map, tl->mask(cpu));
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/*
+	 * For all levels sharing cache, connect a sched_domain_shared
+	 * instance.  4.4 computes sd->span here rather than inside sd_init(),
+	 * so sd_id (the span's first CPU, the domain's stable identity) is
+	 * only knowable at this point -- upstream connects it in sd_init().
+	 */
+	if (sd->flags & SD_SHARE_PKG_RESOURCES) {
+		struct sd_data *sdd = &tl->data;
+		int sd_id = cpumask_first(sched_domain_span(sd));
+
+		sd->shared = *per_cpu_ptr(sdd->sds, sd_id);
+		atomic_inc(&sd->shared->ref);
+		atomic_set(&sd->shared->nr_busy_cpus,
+			   cpumask_weight(sched_domain_span(sd)));
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		poc_sd_shared_init(sd, sd_id);
+#endif
+	}
+#endif
 	if (child) {
 		sd->level = child->level + 1;
 		sched_domain_level_max = max(sched_domain_level_max, sd->level);

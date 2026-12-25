@@ -755,7 +755,8 @@ static u64 sched_vslice(struct cfs_rq *cfs_rq, struct sched_entity *se)
 }
 
 #ifdef CONFIG_SMP
-static int select_idle_sibling(struct task_struct *p, int cpu);
+static int select_idle_sibling(struct task_struct *p, int prev, int target,
+			      int sync);
 static unsigned long task_h_load(struct task_struct *p);
 
 /*
@@ -1493,7 +1494,8 @@ balance:
 	 * Call select_idle_sibling to maybe find a better one.
 	 */
 	if (!cur)
-		env->dst_cpu = select_idle_sibling(env->p, env->dst_cpu);
+		env->dst_cpu = select_idle_sibling(env->p, env->src_cpu,
+						   env->dst_cpu, 0);
 
 assign:
 	task_numa_assign(env, cur, imp);
@@ -4859,6 +4861,10 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 static void set_next_buddy(struct sched_entity *se);
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+#include "poc_sync.h"
+#endif
+
 /*
  * The dequeue_task method is called before nr_running is
  * decreased. We remove the task from the rbtree and
@@ -4869,6 +4875,15 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	struct cfs_rq *cfs_rq;
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/*
+	 * A task going to sleep resolves the sync wake it may still have
+	 * pending; see poc_sync.h.
+	 */
+	if (flags & DEQUEUE_SLEEP)
+		poc_sync_note_sleep(p);
+#endif
 
 	for_each_sched_entity(se) {
 #ifdef CONFIG_SCHED_BORE
@@ -5591,22 +5606,153 @@ find_idlest_cpu(struct sched_group *group, struct task_struct *p, int this_cpu)
 }
 
 /*
- * Try and locate an idle CPU in the sched_domain.
+ * Check if the entire core (all SMT siblings) containing @cpu is idle.
+ *
+ * 4.4 only defines cpu_smt_mask() under CONFIG_SCHED_SMT, and this target
+ * builds without it, so the non-SMT form degenerates to "this CPU is idle"
+ * -- which is exactly what 4.4's own select_idle_sibling() always tested.
  */
-static int select_idle_sibling(struct task_struct *p, int target)
+static inline bool is_idle_core(int cpu)
+{
+#ifdef CONFIG_SCHED_SMT
+	const unsigned long *bits = cpumask_bits(cpu_smt_mask(cpu));
+	unsigned int w;
+
+	/*
+	 * Walk the mask words in place: for_each_cpu() calls find_next_bit()
+	 * for each sibling and once more to find the end, and this runs for
+	 * most wakeups, up to four times.
+	 */
+	for (w = 0; w < BITS_TO_LONGS(nr_cpumask_bits); w++) {
+		unsigned long m = bits[w];
+
+		while (m) {
+			int sibling = w * BITS_PER_LONG + __ffs(m);
+
+			if (!available_idle_cpu(sibling))
+				return false;
+			m &= m - 1;
+		}
+	}
+	return true;
+#else
+	return available_idle_cpu(cpu) || sched_idle_cpu(cpu);
+#endif
+}
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+#include "poc_selector.c"
+#endif
+
+/*
+ * Try and locate an idle CPU in the sched_domain.
+ *
+ * Restructured after mainline: the recent_used_cpu shortcut and the idle
+ * target/prev shortcuts come first, POC is then given its shot at the
+ * search, and 4.4's sched_group walk remains as the final fallback.  @prev
+ * is the CPU the task woke from (or ran on last), @sync the WF_SYNC flag of
+ * the wake, both threaded through from select_task_rq_fair().
+ */
+static int select_idle_sibling(struct task_struct *p, int prev, int target,
+			      int sync)
 {
 	struct sched_domain *sd;
 	struct sched_group *sg;
-	int i = task_cpu(p);
+	int i;
+	int recent_used_cpu;
 
-	if (idle_cpu(target))
+	/* Check a recently used CPU as a potential idle candidate: */
+	recent_used_cpu = p->recent_used_cpu;
+	p->recent_used_cpu = prev;
+	if (recent_used_cpu != prev &&
+	    recent_used_cpu != target &&
+	    cpus_share_cache(recent_used_cpu, target) &&
+	    available_idle_cpu(recent_used_cpu) &&
+	    cpumask_test_cpu(recent_used_cpu, tsk_cpus_allowed(p))) {
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		if (poc_sync_recent_ok())
+#endif
+		if ((unsigned int)recent_used_cpu < nr_cpumask_bits &&
+		    is_idle_core(recent_used_cpu)) {
+			/*
+			 * recent_used_cpu is the CPU the task ran on before
+			 * prev.  Never prefer it over an idle prev core, or a
+			 * task that wakes on an idle machine ping-pongs between
+			 * the two, paying a cold core on every wakeup.
+			 */
+			int cpu = recent_used_cpu;
+
+			if (cpumask_test_cpu(prev, tsk_cpus_allowed(p)) &&
+			    cpus_share_cache(prev, target) && is_idle_core(prev))
+				cpu = prev;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			if (static_branch_likely(&poc_selector_active)) {
+				poc_count(cpu == prev ? POC_LV1P : POC_LV1R);
+				poc_commit_cpu(cpu);
+			}
+#endif
+			return cpu;
+		}
+	} else {
+		recent_used_cpu = -1;
+	}
+
+	/*
+	 * The target is idle; there is nothing to think about.
+	 */
+	if (available_idle_cpu(target)) {
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		if (static_branch_likely(&poc_selector_active)) {
+			poc_count(POC_LV1T);
+			poc_commit_cpu(target);
+		}
+#endif
+		return target;
+	}
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	{
+		int poc_cpu = poc_select_idle_sibling(p, prev, target,
+						      recent_used_cpu);
+
+		if (likely(poc_cpu >= 0))
+			return poc_cpu;
+		if (unlikely(poc_cpu == -2)) {
+			/*
+			 * POC has decided a broader search is not worthwhile;
+			 * honour that, but never drop a known-idle CPU.
+			 */
+			if ((unsigned int)recent_used_cpu < nr_cpumask_bits)
+				return recent_used_cpu;
+			return poc_last_resort(prev, target);
+		}
+	}
+#endif
+
+	if ((unsigned int)recent_used_cpu < nr_cpumask_bits) {
+		if (available_idle_cpu(recent_used_cpu)) {
+			if (is_idle_core(recent_used_cpu))
+				return recent_used_cpu;
+			/* idle CPU but not an idle core: keep looking */
+		} else {
+			recent_used_cpu = -1;
+		}
+	}
+
+	/*
+	 * If sync, and the target is an idle core, take it: the waker is
+	 * about to sleep, so the wakee gets its caches for free.
+	 */
+	if (sync && is_idle_core(target))
 		return target;
 
 	/*
-	 * If the prevous cpu is cache affine and idle, don't be stupid.
+	 * If the previous CPU is cache affine and idle, don't be stupid.
 	 */
-	if (i != target && cpus_share_cache(i, target) && idle_cpu(i))
-		return i;
+	if (prev != target && cpus_share_cache(prev, target) &&
+	    available_idle_cpu(prev) &&
+	    cpumask_test_cpu(prev, tsk_cpus_allowed(p)))
+		return prev;
 
 	/*
 	 * Otherwise, iterate the domains and find an elegible idle cpu.
@@ -5631,6 +5777,17 @@ next:
 			sg = sg->next;
 		} while (sg != sd->groups);
 	}
+
+	/*
+	 * Nothing turned up in the domains; keep recent_used_cpu if it is
+	 * still a candidate rather than losing it.
+	 */
+	if ((unsigned int)recent_used_cpu < nr_cpumask_bits)
+		return recent_used_cpu;
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	target = poc_last_resort(prev, target);
+#endif
 done:
 	return target;
 }
@@ -7015,9 +7172,16 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int sd_flag, int wake_f
 	}
 
 	if (!sd) {
-		if (sd_flag & SD_BALANCE_WAKE) /* XXX always ? */
-			new_cpu = select_idle_sibling(p, new_cpu);
-
+		if (sd_flag & SD_BALANCE_WAKE) { /* XXX always ? */
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			if (static_branch_likely(&poc_selector_active))
+				new_cpu = poc_select_wake_cpu(p, prev_cpu,
+							      new_cpu, sync);
+			else
+#endif
+				new_cpu = select_idle_sibling(p, prev_cpu,
+							      new_cpu, sync);
+		}
 	} else while (sd) {
 		struct sched_group *group;
 		int weight;
@@ -7289,6 +7453,10 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	int scale = cfs_rq->nr_running >= sched_nr_latency;
 	int next_buddy_marked = 0;
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	if (poc_sync_wakee_waits(rq, curr, p, wake_flags))
+		return;
+#endif
 	if (unlikely(se == pse))
 		return;
 
