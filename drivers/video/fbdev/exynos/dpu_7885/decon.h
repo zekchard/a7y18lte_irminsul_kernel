@@ -739,6 +739,12 @@ struct dpu_size_info {
 	u32 h_out;
 };
 
+/* Fence log lengths: helper.c's acquire-fence logging is not compiled out
+ * with CONFIG_DECON_EVENT_LOG, so these must stay visible unconditionally.
+ */
+#define ACQUIRE_FENCE_LEN 40
+#define RELEASE_FENCE_LEN 32
+
 #ifdef CONFIG_DECON_EVENT_LOG
 /**
  * Display Subsystem event management status.
@@ -816,8 +822,6 @@ typedef enum dpu_event_type {
 } dpu_event_t;
 
 /* Related with Fence */
-#define ACQUIRE_FENCE_LEN 40
-#define RELEASE_FENCE_LEN 32
 struct disp_log_fence {
 	char acquire_fence[MAX_DECON_WIN][ACQUIRE_FENCE_LEN];
 	char release_fence[RELEASE_FENCE_LEN];
@@ -907,8 +911,8 @@ void decon_destroy_debugfs(struct decon_device *decon);
 #define DPU_EVENT_SHOW(...) do { } while(0)
 #define DPU_EVENT_LOG_WIN_CONFIG(...) do { } while(0)
 #define DPU_EVENT_LOG_INSTANT_OFF(...) do { } while (0)
-#define decon_create_debugfs(...) do { } while(0)
-#define decon_destroy_debugfs(..) do { } while(0)
+#define decon_create_debugfs(...) (0)
+#define decon_destroy_debugfs(...) do { } while(0)
 #endif
 
 #if defined(CONFIG_DPU_20)
