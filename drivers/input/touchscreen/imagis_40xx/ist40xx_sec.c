@@ -3684,7 +3684,7 @@ int ist40xx_tclm_data_write(struct i2c_client *client)
 		data->tdata->nvdata.cal_count, data->tdata->nvdata.tune_fix_ver, data->tdata->nvdata.cal_position,
 		data->tdata->nvdata.cal_pos_hist_cnt, data->tdata->nvdata.cal_pos_hist_lastp);
 
-	memset(nbuff, 0x00, IST40XX_NVM_OFFSET_LENGTH);
+	memset(nbuff, 0x00, sizeof(nbuff));
 
 	nbuff[IST40XX_NVM_OFFSET_FAC_RESULT] = (u32)data->test_result.data[0];
 	nbuff[IST40XX_NVM_OFFSET_DISASSEMBLE_COUNT] = data->disassemble_count;
@@ -4476,7 +4476,7 @@ static ssize_t get_lp_dump(struct device *dev,
 			if (data0 || data1 || data2 || data3) {
 				snprintf(buff, sizeof(buff), "%d: %04x%04x%04x%04x\n",
 						string_addr, data0, data1, data2, data3);
-				strncat(buf, buff, sizeof(buff));
+				strncat(buf, buff, sizeof(buff) - 1);
 			}
 		} else {
 			if (string_addr % IST40XX_ADDR_LEN)
@@ -4508,7 +4508,7 @@ static ssize_t get_lp_dump(struct device *dev,
 			if (data0 || data1 || data2 || data3 || data4) {
 				snprintf(buff, sizeof(buff), "%d: %04x%04x%04x%04x%04x\n",
 						string_addr, data0, data1, data2, data3, data4);
-				strncat(buf, buff, sizeof(buff));
+				strncat(buf, buff, sizeof(buff) - 1);
 			}
 		}
 	}

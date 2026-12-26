@@ -480,18 +480,18 @@ void ist40xx_special_cmd(struct ist40xx_data *data, int cmd)
 void location_detect (struct ist40xx_data *data, char *loc, int x, int y)
 {
 	if (x < data->dt_data->area_edge)
-		strncat(loc, "E.", 2);
+		strcat(loc, "E.");
 	else if (x < (data->tsp_info.width - data->dt_data->area_edge))
-		strncat(loc, "C.", 2);
+		strcat(loc, "C.");
 	else
-		strncat(loc, "e.", 2);
+		strcat(loc, "e.");
 
 	if (y < data->dt_data->area_indicator)
-		strncat(loc, "S", 1);
+		strcat(loc, "S");
 	else if (y < (data->tsp_info.height - data->dt_data->area_navigation))
-		strncat(loc, "C", 1);
+		strcat(loc, "C");
 	else
-		strncat(loc, "N", 1);
+		strcat(loc, "N");
 }
 
 #define PRESS_MSG_MASK          (0x01)
