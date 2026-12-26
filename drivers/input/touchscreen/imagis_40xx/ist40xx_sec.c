@@ -565,11 +565,52 @@ out:
 		   buf, (int)strnlen(buf, sizeof(buf)));
 }
 
+#ifdef USE_SPONGE_LIB
+static int ist40xx_update_lpm_sponge(struct ist40xx_data *data, const char *caller)
+{
+	int ret;
+	u16 ctrl;
+	u16 rect[4];
+
+	if (data->status.sys_mode == STATE_POWER_OFF)
+		return 0;
+
+	ctrl = ist40xx_get_sponge_ctrl(data);
+	ist40xx_get_sponge_rect(data, rect);
+
+	mutex_lock(&data->aod_lock);
+	ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_CTRL,
+				&ctrl, 1);
+	if (ret) {
+		input_err(true, &data->client->dev,
+				"%s(), fail to write sponge reg.\n", caller);
+		goto out;
+	}
+
+	if (ctrl & (IST40XX_GETURE_CTRL_AOD | IST40XX_GETURE_CTRL_AOT)) {
+		ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_RECT,
+					rect, 4);
+		if (ret) {
+			input_err(true, &data->client->dev,
+					"%s(), fail to write rect reg.\n", caller);
+			goto out;
+		}
+	}
+
+	ret = ist40xx_write_cmd(data, IST40XX_HIB_CMD,
+				(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
+	if (ret)
+		input_err(true, &data->client->dev,
+				"%s(), fail to write notify packet.\n", caller);
+
+out:
+	mutex_unlock(&data->aod_lock);
+	return ret;
+}
+#endif
+
 static void spay_enable(void *dev_data)
 {
-#ifdef USE_SPONGE_LIB
-	int ret;
-#endif
 	char buf[16] = { 0 };
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)dev_data;
 	struct ist40xx_data *data = container_of(sec, struct ist40xx_data, sec);
@@ -616,24 +657,8 @@ static void spay_enable(void *dev_data)
 	}
 
 #ifdef USE_SPONGE_LIB
-	ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_CTRL,
-				(u16*)&data->lpm_mode, 1);
-	if (ret) {
+	if (ist40xx_update_lpm_sponge(data, __func__))
 		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		input_err(true, &data->client->dev,
-				"%s(), fail to write sponge reg.\n", __func__);
-		goto err;
-	}
-
-	ret = ist40xx_write_cmd(data, IST40XX_HIB_CMD,
-				(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
-	if (ret) {
-		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		input_err(true, &data->client->dev,
-				"%s(), fail to write notify packet.\n", __func__);
-		goto err;
-	}
-err:
 #endif
 
 	if (sec->cmd_state == SEC_CMD_STATUS_OK)
@@ -650,9 +675,6 @@ err:
 
 static void singletap_enable(void *dev_data)
 {
-#ifdef USE_SPONGE_LIB
-	int ret;
-#endif
 	char buf[16] = { 0 };
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)dev_data;
 	struct ist40xx_data *data = container_of(sec, struct ist40xx_data, sec);
@@ -699,25 +721,8 @@ static void singletap_enable(void *dev_data)
 	}
 
 #ifdef USE_SPONGE_LIB
-	ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_CTRL,
-				(u16*)&data->lpm_mode, 1);
-	if (ret) {
+	if (ist40xx_update_lpm_sponge(data, __func__))
 		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		input_err(true, &data->client->dev,
-				"%s(), fail to write sponge reg.\n", __func__);
-		goto err;
-	}
-
-	ret = ist40xx_write_cmd(data, IST40XX_HIB_CMD,
-				(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
-	if (ret) {
-		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		input_err(true, &data->client->dev,
-				"%s(), fail to write notify packet.\n", __func__);
-		goto err;
-	}
-
-err:
 #endif
 
 	if (sec->cmd_state == SEC_CMD_STATUS_OK)
@@ -734,9 +739,6 @@ err:
 
 static void aod_enable(void *dev_data)
 {
-#ifdef USE_SPONGE_LIB
-	int ret;
-#endif
 	char buf[16] = { 0 };
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)dev_data;
 	struct ist40xx_data *data = container_of(sec, struct ist40xx_data, sec);
@@ -783,25 +785,67 @@ static void aod_enable(void *dev_data)
 	}
 
 #ifdef USE_SPONGE_LIB
-	ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_CTRL,
-				(u16*)&data->lpm_mode, 1);
-	if (ret) {
+	if (ist40xx_update_lpm_sponge(data, __func__))
 		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		input_err(true, &data->client->dev,
-				"%s(), fail to write sponge reg.\n", __func__);
-		goto err;
+#endif
+
+	if (sec->cmd_state == SEC_CMD_STATUS_OK)
+		snprintf(buf, sizeof(buf), "%s", "OK");
+	else
+		snprintf(buf, sizeof(buf), "%s", "NG");
+
+	sec_cmd_set_cmd_result(sec, buf, strnlen(buf, sizeof(buf)));
+	sec_cmd_set_cmd_exit(sec);
+
+	input_info(true, &data->client->dev, "%s: %s(%d)\n", __func__,
+		   buf, (int)strnlen(buf, sizeof(buf)));
+}
+
+static void aot_enable(void *dev_data)
+{
+	char buf[16] = { 0 };
+	struct sec_cmd_data *sec = (struct sec_cmd_data *)dev_data;
+	struct ist40xx_data *data = container_of(sec, struct ist40xx_data, sec);
+
+	sec_cmd_set_default_result(sec);
+
+	input_info(true, &data->client->dev, "%s(), %d\n", __func__,
+		   sec->cmd_param[0]);
+
+	switch (sec->cmd_param[0]) {
+	case 0:
+		sec->cmd_state = SEC_CMD_STATUS_OK;
+		input_info(true, &data->client->dev, "%s(), Unset AOT Mode\n",
+			   __func__);
+		data->aot = false;
+		break;
+	case 1:
+		sec->cmd_state = SEC_CMD_STATUS_OK;
+		input_info(true, &data->client->dev, "%s(), Set AOT Mode\n",
+			   __func__);
+		data->aot = true;
+		break;
+	default:
+		sec->cmd_state = SEC_CMD_STATUS_FAIL;
+		input_info(true, &data->client->dev, "%s(), Invalid Argument\n",
+			   __func__);
+		break;
 	}
 
-	ret = ist40xx_write_cmd(data, IST40XX_HIB_CMD,
-				(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
-	if (ret) {
-		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		input_err(true, &data->client->dev,
-				"%s(), fail to write notify packet.\n", __func__);
-		goto err;
-	}
+#ifdef USE_SPONGE_LIB
+	if (data->aot)
+		data->lpm_mode |= IST40XX_GETURE_CTRL_AOT;
+	else
+		data->lpm_mode &= ~IST40XX_GETURE_CTRL_AOT;
 
-err:
+	if (ist40xx_update_lpm_sponge(data, __func__))
+		sec->cmd_state = SEC_CMD_STATUS_FAIL;
+#else
+	if (data->aot) {
+		data->g_reg.b.ctrl |= IST40XX_GETURE_CTRL_AOT;
+	} else {
+		data->g_reg.b.ctrl &= ~IST40XX_GETURE_CTRL_AOT;
+	}
 #endif
 
 	if (sec->cmd_state == SEC_CMD_STATUS_OK)
@@ -853,13 +897,17 @@ static void set_aod_rect(void *dev_data)
 
 	sec->cmd_state = SEC_CMD_STATUS_OK;
 
+#ifdef USE_SPONGE_LIB
+	for (i = 0; i < 4; i++)
+		data->rect_data[i] = sec->cmd_param[i];
+#endif
+
 	if (data->aod && (data->status.sys_mode == STATE_LPM)) {
 		ist40xx_disable_irq(data);
 		ist40xx_intr_wait(data, 30);
 		mutex_lock(&data->aod_lock);
 #ifdef USE_SPONGE_LIB
-		for (i = 0; i < 4; i++)
-			rect_data[i] = sec->cmd_param[i];
+		ist40xx_get_sponge_rect(data, rect_data);
 
 		ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_RECT, rect_data, 4);
 		if (ret) {
@@ -868,9 +916,6 @@ static void set_aod_rect(void *dev_data)
 					"%s(), fail to write rect(idx)\n", __func__);
 			goto err_rect;
 		}
-
-		for (i = 0; i < 4; i++)
-			data->rect_data[i] = rect_data[i];
 #else
 		data->g_reg.b.w = sec->cmd_param[0];
 		data->g_reg.b.h = sec->cmd_param[1];
@@ -4323,6 +4368,7 @@ struct sec_cmd sec_cmds[] = {
 	{SEC_CMD("spay_enable", spay_enable),},
 	{SEC_CMD("singletap_enable", singletap_enable),},
 	{SEC_CMD("aod_enable", aod_enable),},
+	{SEC_CMD("aot_enable", aot_enable),},
 	{SEC_CMD("set_aod_rect", set_aod_rect),},
 	{SEC_CMD("get_aod_rect", get_aod_rect),},
 	{SEC_CMD("get_cp_array", get_cp_array),},
@@ -4795,7 +4841,70 @@ end:
 					result[2], result[3], result[4]);
 }
 
+extern int input_enable_device(struct input_dev *dev);
+extern int input_disable_device(struct input_dev *dev);
+
+static ssize_t read_enabled(struct device *dev,
+	struct device_attribute *attr, char *buf)
+{
+	struct sec_cmd_data *sec = dev_get_drvdata(dev);
+	struct ist40xx_data *data = container_of(sec, struct ist40xx_data, sec);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", !data->input_dev->disabled);
+}
+
+static ssize_t write_enabled(struct device *dev,
+	struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct sec_cmd_data *sec = dev_get_drvdata(dev);
+	struct ist40xx_data *data = container_of(sec, struct ist40xx_data, sec);
+	int state = 0, phase = 0;
+	int argc;
+	int ret;
+
+	argc = sscanf(buf, "%d,%d", &state, &phase);
+	if (argc == 2) {
+		/*
+		 * Samsung SysInput HAL v1.3 writes "<DisplayState>,<isLate>":
+		 * 2=ON, 22=FORCE_ON -> enable; 1=OFF, 3=DOZE, 4=DOZE_SUSPEND,
+		 * 21=FORCE_OFF, 0=NONE, -1=SHUTDOWN -> disable.
+		 */
+		input_info(true, &data->client->dev,
+			   "%s: state=%d phase=%d\n", __func__, state, phase);
+		if (state == 2 || state == 22)
+			ret = input_enable_device(data->input_dev);
+		else
+			ret = input_disable_device(data->input_dev);
+	} else if (argc == 1) {
+		input_info(true, &data->client->dev,
+			   "%s: state=%d\n", __func__, state);
+		if (state == 1 || state == 2 || state == 22)
+			ret = input_enable_device(data->input_dev);
+		else if (state == 0)
+			ret = input_disable_device(data->input_dev);
+		else
+			return -EINVAL;
+	} else {
+		return -EINVAL;
+	}
+
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static ssize_t read_support_feature(struct device *dev,
+	struct device_attribute *attr, char *buf)
+{
+	u32 feature = INPUT_FEATURE_ENABLE_SETTINGS_AOT;
+
+	return snprintf(buf, PAGE_SIZE, "%d", feature);
+}
+
 /* sysfs - tsp */
+static DEVICE_ATTR(enabled, S_IRUGO | S_IWUSR | S_IWGRP, read_enabled, write_enabled);
+static DEVICE_ATTR(support_feature, S_IRUGO, read_support_feature, NULL);
 static DEVICE_ATTR(close_tsp_test, S_IRUGO, show_close_tsp_test, NULL);
 static DEVICE_ATTR(scrub_pos, S_IRUGO, scrub_position_show, NULL);
 /* BiG data */
@@ -4834,6 +4943,8 @@ static struct attribute *sec_touch_factory_attributes[] = {
 	&dev_attr_vendor.attr,
 	&dev_attr_get_lp_dump.attr,
 	&dev_attr_sensitivity_mode.attr,
+	&dev_attr_support_feature.attr,
+	&dev_attr_enabled.attr,
 	NULL,
 };
 

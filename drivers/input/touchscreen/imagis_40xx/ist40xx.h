@@ -35,6 +35,7 @@
 #if defined(CONFIG_USB_TYPEC_MANAGER_NOTIFIER)
 #include <linux/usb/manager/usb_typec_manager_notifier.h>
 #endif
+#include <linux/completion.h>
 #include <linux/input/sec_cmd.h>
 
 #define FIRMWARE_PATH_LENGTH		(64)
@@ -170,12 +171,15 @@ struct ts_test_result {
 #define IST40XX_GETURE_CTRL_SPAY	(1 << 1)
 #define IST40XX_GETURE_CTRL_AOD		(1 << 2)
 #define IST40XX_GETURE_CTRL_STAP	(1 << 3)
+#define IST40XX_GETURE_CTRL_AOT		(1 << 5)
 #define IST40XX_GETURE_EVT_SPAY		(1 << 1)
 #define IST40XX_GETURE_EVT_AOD		(1 << 2)
 #define IST40XX_GETURE_EVT_STAP		(1 << 3)
 #define IST40XX_GETURE_SET_SPAY		(1 << 4)
 #define IST40XX_GETURE_SET_AOD		(1 << 5)
 #define IST40XX_GETURE_SET_STAP		(1 << 6)
+
+#define INPUT_FEATURE_ENABLE_SETTINGS_AOT	(1 << 0)
 
 #define EID_GESTURE					(2)
 
@@ -187,6 +191,7 @@ struct ts_test_result {
 
 #define GESTURE_SWIPE_UP			(0)
 #define GESTURE_TAP_DOUBLE			(0)
+#define GESTURE_TAP_DOUBLE_WAKEUP	(1)
 #define GESTURE_PRESSURE_PRESS		(0)
 #define GESTURE_PRESSURE_RELEASE	(1)
 #define GESTURE_TAP_SINGLE			(0)
@@ -711,11 +716,15 @@ struct ist40xx_data {
 	bool spay;
 	bool aod;
 	bool singletab;
+	bool aot;
 #ifdef USE_SPONGE_LIB
-	u8 lpm_mode;
+	u16 lpm_mode;
 	u16 rect_data[4];
 #else
 	gesture_reg g_reg;
+#endif
+#ifdef CONFIG_PM
+	struct completion resume_done;
 #endif
 	int scan_count;
 	int scan_retry;
@@ -831,6 +840,8 @@ int ist40xx_write_sponge_reg(struct ist40xx_data *data, u16 idx, u16 *buf16,
 			int len);
 int ist40xx_read_sponge_reg(struct ist40xx_data *data, u16 idx, u16 *buf16,
 			int len);
+u16 ist40xx_get_sponge_ctrl(struct ist40xx_data *data);
+void ist40xx_get_sponge_rect(struct ist40xx_data *data, u16 rect[4]);
 #endif
 
 int ist40xx_cmd_gesture(struct ist40xx_data *data, u16 value);

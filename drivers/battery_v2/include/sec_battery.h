@@ -118,6 +118,8 @@
 #define BATT_MISC_EVENT_TIMEOUT_OPEN_TYPE	0x00000004
 #define BATT_MISC_EVENT_BATT_RESET_SOC		0x00000008
 #define BATT_MISC_EVENT_HICCUP_TYPE		0x00000020
+#define BATT_MISC_EVENT_DIRECT_POWER_MODE	0x00004000
+#define BATT_MISC_EVENT_FULL_CAPACITY		0x01000000
 
 #define SEC_INPUT_VOLTAGE_5V	5
 #define SEC_INPUT_VOLTAGE_9V	9
@@ -401,6 +403,14 @@ struct sec_battery_info {
 	bool store_mode;
 	bool slate_mode;
 
+	/* One UI 7 battery protection & pass-through */
+	int batt_full_capacity;
+	int batt_full_capacity_rechg;
+	char batt_full_capacity_str[32];
+	bool batt_soc_rechg;
+	bool batt_full_capacity_blocked;
+	bool pass_through;
+
 	/* usb suspend */
 	bool usb_suspend_mode;
 
@@ -661,6 +671,9 @@ enum {
 	NORMAL_MODE_BYPASS,
 	FACTORY_VOLTAGE_REGULATION,
 	FACTORY_MODE_DISABLE,
+	BATT_FULL_CAPACITY,
+	BATT_SOC_RECHG,
+	PASS_THROUGH,
 };
 
 enum {

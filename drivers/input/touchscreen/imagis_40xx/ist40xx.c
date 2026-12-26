@@ -20,6 +20,7 @@
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
 #include <linux/delay.h>
+#include <linux/jiffies.h>
 #include <linux/slab.h>
 
 #include <asm/unaligned.h>
@@ -278,6 +279,7 @@ int ist40xx_set_input_device(struct ist40xx_data *data)
 	}
 #endif
 	input_set_capability(data->input_dev, EV_KEY, KEY_BLACK_UI_GESTURE);
+	input_set_capability(data->input_dev, EV_KEY, KEY_WAKEUP);
 
 	input_set_drvdata(data->input_dev, data);
 	ret = input_register_device(data->input_dev);
@@ -347,6 +349,28 @@ err_get_info:
         (n & SPECIAL_MESSAGE_MASK) : -EINVAL)
 #define SPECIAL_START_MASK          (0x80)
 #define SPECIAL_SUCCESS_MASK        (0x0F)
+#ifdef USE_SPONGE_LIB
+static void ist40xx_report_aot_wakeup(struct ist40xx_data *data, const char *label)
+{
+	static unsigned long last_aot_wakeup;
+	static bool has_aot_wakeup;
+	unsigned long now = jiffies;
+
+	if (has_aot_wakeup && time_before(now, last_aot_wakeup + msecs_to_jiffies(300))) {
+		input_info(true, &data->client->dev, "%s suppressed (debounce)\n", label);
+		return;
+	}
+	last_aot_wakeup = now;
+	has_aot_wakeup = true;
+
+	input_info(true, &data->client->dev, "%s\n", label);
+	input_report_key(data->input_dev, KEY_WAKEUP, true);
+	input_sync(data->input_dev);
+	input_report_key(data->input_dev, KEY_WAKEUP, false);
+	input_sync(data->input_dev);
+}
+#endif
+
 void ist40xx_special_cmd(struct ist40xx_data *data, int cmd)
 {
 #ifdef USE_SPONGE_LIB
@@ -356,7 +380,11 @@ void ist40xx_special_cmd(struct ist40xx_data *data, int cmd)
 #ifdef USE_SPONGE_LIB
 		ist40xx_burst_read(data->client, IST40XX_HIB_GESTURE_MSG, g_msg.full,
 						sizeof(g_msg.full) / IST40XX_DATA_LEN, true);
-				
+
+		input_info(true, &data->client->dev,
+			   "g_msg eid=%d gtype=%d gid=%d\n",
+			   g_msg.b.eid, g_msg.b.gtype, g_msg.b.gid);
+
 		if (g_msg.b.eid == EID_GESTURE) {
 			switch (g_msg.b.gtype) {
 			case GESTURE_SWIPE:
@@ -376,22 +404,28 @@ void ist40xx_special_cmd(struct ist40xx_data *data, int cmd)
 				break;
 			case GESTURE_TAP:
 				if (g_msg.b.gid == GESTURE_TAP_DOUBLE) {
-					data->scrub_id = SPONGE_EVENT_TYPE_AOD_DOUBLETAB;
-					data->scrub_x = (g_msg.b.gdata[0] << 4) |
-									(g_msg.b.gdata[2] & 0xF);
-					data->scrub_y = (g_msg.b.gdata[1] << 4) |
-									(g_msg.b.gdata[2] & 0xF);
-					data->all_aod_tsp_count++;
+					if (data->aot) {
+						ist40xx_report_aot_wakeup(data, "Double Tap Trigger~ (AOT wakeup)");
+					} else {
+						data->scrub_id = SPONGE_EVENT_TYPE_AOD_DOUBLETAB;
+						data->scrub_x = (g_msg.b.gdata[0] << 4) |
+										(g_msg.b.gdata[2] & 0xF);
+						data->scrub_y = (g_msg.b.gdata[1] << 4) |
+										(g_msg.b.gdata[2] & 0xF);
+						data->all_aod_tsp_count++;
 #ifdef CONFIG_SAMSUNG_PRODUCT_SHIP
-					input_info(true, &data->client->dev, "Double Tap Trigger~\n");
+						input_info(true, &data->client->dev, "Double Tap Trigger~\n");
 #else
-					input_info(true, &data->client->dev, "Double Tap Trigger~ (%d, %d)\n",
-								data->scrub_x, data->scrub_y);
+						input_info(true, &data->client->dev, "Double Tap Trigger~ (%d, %d)\n",
+									data->scrub_x, data->scrub_y);
 #endif
-					input_report_key(data->input_dev, KEY_BLACK_UI_GESTURE, true);
-					input_sync(data->input_dev);
-					input_report_key(data->input_dev, KEY_BLACK_UI_GESTURE, false);
-					input_sync(data->input_dev);
+						input_report_key(data->input_dev, KEY_BLACK_UI_GESTURE, true);
+						input_sync(data->input_dev);
+						input_report_key(data->input_dev, KEY_BLACK_UI_GESTURE, false);
+						input_sync(data->input_dev);
+					}
+				} else if (g_msg.b.gid == GESTURE_TAP_DOUBLE_WAKEUP) {
+					ist40xx_report_aot_wakeup(data, "AOT Double Tap Trigger~");
 				}
 				break;
 			case GESTURE_PRESSURE:
@@ -888,8 +922,24 @@ static irqreturn_t ist40xx_irq_thread(int irq, void *ptr)
 	if (unlikely(!data->irq_enabled))
 		goto irq_ignore;
 
-	if (data->status.sys_mode == STATE_LPM)
+	if (data->status.sys_mode == STATE_LPM) {
 		pm_wakeup_event(data->input_dev->dev.parent, 2000);
+#ifdef CONFIG_PM
+		ret = wait_for_completion_interruptible_timeout(&data->resume_done,
+				msecs_to_jiffies(500));
+		if (ret == 0) {
+			input_err(true, &data->client->dev, "%s: LPM: pm resume is not handled\n", __func__);
+			data->irq_working = false;
+			return IRQ_HANDLED;
+		} else if (ret < 0) {
+			input_err(true, &data->client->dev, "%s: LPM: -ERESTARTSYS if interrupted, %d\n", __func__, ret);
+			data->irq_working = false;
+			return IRQ_HANDLED;
+		}
+#endif
+	} else if (data->status.sys_mode == STATE_POWER_OFF) {
+		goto irq_ignore;
+	}
 
 	ms = get_milli_second(data);
 
@@ -1220,6 +1270,9 @@ static int ist40xx_suspend(struct device *dev)
 	if (data->debugging_mode)
 		return 0;
 
+	if (data->status.sys_mode != STATE_POWER_ON)
+		return 0;
+
 	del_timer(&data->event_timer);
 	cancel_delayed_work_sync(&data->work_reset_check);
 #ifdef IST40XX_NOISE_MODE
@@ -1229,7 +1282,7 @@ static int ist40xx_suspend(struct device *dev)
 #endif
 	cancel_delayed_work_sync(&data->work_debug_algorithm);
 	mutex_lock(&data->lock);
-	if (data->spay || data->aod || data->singletab) {
+	if (data->spay || data->aod || data->singletab || data->aot) {
 		mutex_lock(&data->aod_lock);
 		ist40xx_disable_irq(data);
 		ist40xx_cmd_gesture(data, IST40XX_ENABLE);
@@ -2249,6 +2302,7 @@ static int ist40xx_probe(struct i2c_client *client,
 	data->spay = false;
 	data->aod = false;
 	data->singletab =  false;
+	data->aot = false;
 	data->status.sys_mode = STATE_POWER_ON;
 	data->rec_mode = 0;
 	data->rec_file_name = kzalloc(IST40XX_REC_FILENAME_SIZE, GFP_KERNEL);
@@ -2369,6 +2423,11 @@ static int ist40xx_probe(struct i2c_client *client,
 #endif
 
 	device_init_wakeup(&client->dev, true);
+
+#ifdef CONFIG_PM
+	init_completion(&data->resume_done);
+	complete_all(&data->resume_done);
+#endif
 
 	ist40xx_start(data);
 	data->initialized = true;
@@ -2500,6 +2559,33 @@ static const struct dev_pm_ops ist40xx_pm_ops = {
 	.suspend = ist40xx_suspend,
 	.resume = ist40xx_resume,
 };
+#else
+#ifdef CONFIG_PM
+static int ist40xx_pm_suspend(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct ist40xx_data *data = i2c_get_clientdata(client);
+
+	reinit_completion(&data->resume_done);
+
+	return 0;
+}
+
+static int ist40xx_pm_resume(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct ist40xx_data *data = i2c_get_clientdata(client);
+
+	complete_all(&data->resume_done);
+
+	return 0;
+}
+
+static const struct dev_pm_ops ist40xx_pm_ops = {
+	.suspend = ist40xx_pm_suspend,
+	.resume = ist40xx_pm_resume,
+};
+#endif
 #endif
 
 static struct i2c_driver ist40xx_i2c_driver = {
@@ -2513,6 +2599,10 @@ static struct i2c_driver ist40xx_i2c_driver = {
 		   .of_match_table = ist40xx_match_table,
 #if (!defined(CONFIG_HAS_EARLYSUSPEND) && !defined(USE_OPEN_CLOSE))
 		   .pm = &ist40xx_pm_ops,
+#else
+#ifdef CONFIG_PM
+		   .pm = &ist40xx_pm_ops,
+#endif
 #endif
 		   },
 };

@@ -114,6 +114,31 @@ err_read_sponge_reg:
 
 	return ret;
 }
+
+u16 ist40xx_get_sponge_ctrl(struct ist40xx_data *data)
+{
+	u16 ctrl = data->lpm_mode;
+
+	if (data->aot)
+		ctrl |= (IST40XX_GETURE_CTRL_AOT | IST40XX_GETURE_CTRL_AOD);
+
+	return ctrl;
+}
+
+void ist40xx_get_sponge_rect(struct ist40xx_data *data, u16 rect[4])
+{
+	int i;
+
+	if (data->aot) {
+		rect[0] = data->tsp_info.width ? (u16)data->tsp_info.width : 1080;
+		rect[1] = data->tsp_info.height ? (u16)data->tsp_info.height : 2220;
+		rect[2] = 0;
+		rect[3] = 0;
+	} else {
+		for (i = 0; i < 4; i++)
+			rect[i] = data->rect_data[i];
+	}
+}
 #endif
 
 int ist40xx_cmd_gesture(struct ist40xx_data *data, u16 value)
@@ -121,21 +146,33 @@ int ist40xx_cmd_gesture(struct ist40xx_data *data, u16 value)
 	int ret = -EIO;
 #ifdef USE_SPONGE_LIB
 	struct timeval utc_time;
+	u16 ctrl = ist40xx_get_sponge_ctrl(data);
+	u16 rect[4];
+
+	ist40xx_get_sponge_rect(data, rect);
 #endif
 
 	if (value == IST40XX_ENABLE) {
 #ifdef USE_SPONGE_LIB
 		ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_CTRL,
-					(u16*)&data->lpm_mode, 1);
+					&ctrl, 1);
 		if (ret)
 			input_err(true, &data->client->dev,
-					"fail to write sponge reg (lpm_mode)\n", __func__);
+					"fail to write sponge reg (lpm_mode)\n");
+
+		if (ctrl & (IST40XX_GETURE_CTRL_AOD | IST40XX_GETURE_CTRL_AOT)) {
+			ret = ist40xx_write_sponge_reg(data, IST40XX_SPONGE_RECT,
+						rect, 4);
+			if (ret)
+				input_err(true, &data->client->dev,
+						"fail to write sponge reg (rect)\n");
+		}
 
 		ret = ist40xx_write_cmd(data, IST40XX_HIB_CMD,
 					(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
 		if (ret)
 			input_err(true, &data->client->dev,
-					"fail to write Sponge Notify\n", __func__);
+					"fail to write Sponge Notify\n");
 
 		do_gettimeofday(&utc_time);
 		input_info(true, &data->client->dev, "Write UTC to Sponge = %X\n",
@@ -144,13 +181,13 @@ int ist40xx_cmd_gesture(struct ist40xx_data *data, u16 value)
 					(u16 *)&utc_time.tv_sec, 2);
 		if (ret)
 			input_err(true, &data->client->dev,
-					"fail to write Sponge UTC\n", __func__);
+					"fail to write Sponge UTC\n");
 
 		ret = ist40xx_write_cmd(data, IST40XX_HIB_CMD,
 					(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
 		if (ret)
 			input_err(true, &data->client->dev,
-					"fail to write Sponge Notify\n", __func__);
+					"fail to write Sponge Notify\n");
 #else
 		data->g_reg.b.evt = 0;
 		data->g_reg.b.evt_x = 0;
@@ -185,9 +222,13 @@ int ist40xx_cmd_gesture(struct ist40xx_data *data, u16 value)
 		if (value == IST40XX_ENABLE) {
 #ifdef USE_SPONGE_LIB
 			input_info(true, &data->client->dev,
-				   "%s, spay : %d, aod : %d\n", __func__,
-				   (data->lpm_mode & IST40XX_GETURE_CTRL_SPAY) ? 1 : 0,
-				   (data->lpm_mode & IST40XX_GETURE_CTRL_AOD) ? 1 : 0);
+				   "%s, spay : %d, aod : %d, stap : %d, aot : %d (ctrl=0x%02x, lpm=0x%02x, rect=%u,%u,%u,%u)\n", __func__,
+				   (ctrl & IST40XX_GETURE_CTRL_SPAY) ? 1 : 0,
+				   (ctrl & IST40XX_GETURE_CTRL_AOD) ? 1 : 0,
+				   (ctrl & IST40XX_GETURE_CTRL_STAP) ? 1 : 0,
+				   (ctrl & IST40XX_GETURE_CTRL_AOT) ? 1 : 0,
+				   ctrl, data->lpm_mode,
+				   rect[0], rect[1], rect[2], rect[3]);
 #else
 			input_info(true, &data->client->dev,
 				   "%s, spay : %d, aod : %d\n", __func__,
@@ -692,9 +733,15 @@ int ist40xx_reset(struct ist40xx_data *data, bool download)
 	ist40xx_power_on(data, download);
 
 	if (temp_sys_mode == STATE_LPM) {
-		if (data->lpm_mode & IST40XX_GETURE_CTRL_AOD)
-			ist40xx_write_sponge_reg(data, IST40XX_SPONGE_RECT, 
-					data->rect_data, 4);
+#ifdef USE_SPONGE_LIB
+		u16 ctrl = ist40xx_get_sponge_ctrl(data);
+		u16 rect[4];
+
+		ist40xx_get_sponge_rect(data, rect);
+		if (ctrl & (IST40XX_GETURE_CTRL_AOD | IST40XX_GETURE_CTRL_AOT))
+			ist40xx_write_sponge_reg(data, IST40XX_SPONGE_RECT,
+					rect, 4);
+#endif
 		ist40xx_write_cmd(data, IST40XX_HIB_CMD,
 					(eHCOM_NOTIRY_G_REGMAP << 16) | IST40XX_ENABLE);
 		ist40xx_cmd_gesture(data, IST40XX_ENABLE);

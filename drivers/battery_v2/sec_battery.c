@@ -186,6 +186,9 @@ static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(normal_mode_bypass),
 	SEC_BATTERY_ATTR(factory_voltage_regulation),
 	SEC_BATTERY_ATTR(factory_mode_disable),
+	SEC_BATTERY_ATTR(batt_full_capacity),
+	SEC_BATTERY_ATTR(batt_soc_rechg),
+	SEC_BATTERY_ATTR(pass_through),
 };
 
 static enum power_supply_property sec_battery_props[] = {
@@ -1545,6 +1548,9 @@ static bool sec_bat_ovp_uvlo(struct sec_battery_info *battery)
 
 static bool sec_bat_check_recharge(struct sec_battery_info *battery)
 {
+	if (battery->batt_full_capacity_blocked || battery->pass_through)
+		return false;
+
 #if defined(CONFIG_BATTERY_SWELLING)
 	if (battery->swelling_mode == SWELLING_MODE_CHARGING ||
 		battery->swelling_mode == SWELLING_MODE_FULL) {
@@ -1566,6 +1572,19 @@ static bool sec_bat_check_recharge(struct sec_battery_info *battery)
 	if (battery->status == POWER_SUPPLY_STATUS_FULL &&
 			battery->charging_mode == SEC_BATTERY_CHARGING_NONE) {
 		int recharging_voltage = battery->pdata->recharge_condition_vcell;
+
+		if (battery->batt_soc_rechg && battery->batt_full_capacity >= 100) {
+			if (battery->capacity <= 95) {
+				battery->expired_time = battery->pdata->recharging_expired_time;
+				battery->prev_safety_time = 0;
+				dev_info(battery->dev,
+					"%s: Basic protect re-charging by SOC (%d <= 95)\n",
+					__func__, battery->capacity);
+				goto check_recharge_check_count;
+			}
+			battery->recharge_check_cnt = 0;
+			return false;
+		}
 		if (battery->current_event & SEC_BAT_CURRENT_EVENT_LOW_TEMP_MODE) {
 			/* float voltage - 150mV (B2B CL : - 200) */
 			recharging_voltage =\
@@ -2299,7 +2318,9 @@ static bool sec_bat_temperature_check(
 		/* if recovered from not charging */
 		if ((battery->health == POWER_SUPPLY_HEALTH_GOOD) &&
 			(battery->status ==
-			 POWER_SUPPLY_STATUS_NOT_CHARGING)) {
+			 POWER_SUPPLY_STATUS_NOT_CHARGING) &&
+			!battery->batt_full_capacity_blocked &&
+			!battery->pass_through) {
 			battery->is_abnormal_temp = false;
 			dev_info(battery->dev,
 					"%s: Safe Temperature\n", __func__);
@@ -3850,6 +3871,114 @@ static void sec_bat_measure_capacity(struct sec_battery_info *battery, struct ti
 }
 #endif
 
+static void sec_bat_sync_misc_bit(struct sec_battery_info *battery,
+				  int bit, bool enable)
+{
+	bool cur = !!(battery->misc_event & bit);
+
+	if (cur != enable)
+		sec_bat_set_misc_event(battery, bit, !enable);
+}
+
+static void sec_bat_full_cap_set_charging(struct sec_battery_info *battery,
+					  bool enable)
+{
+	if (enable) {
+		battery->charging_mode =
+			(battery->pdata->full_check_type != SEC_BATTERY_FULLCHARGED_NONE) ?
+			SEC_BATTERY_CHARGING_1ST : SEC_BATTERY_CHARGING_2ND;
+		sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_CHARGING);
+		sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING);
+	} else {
+		battery->charging_mode = SEC_BATTERY_CHARGING_NONE;
+		battery->is_recharging = false;
+		sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_NOT_CHARGING);
+		sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING_OFF);
+	}
+}
+
+static void sec_bat_check_full_capacity_protect(struct sec_battery_info *battery)
+{
+	bool is_charging_cable =
+		(battery->cable_type != SEC_BATTERY_CABLE_NONE &&
+		 battery->cable_type != SEC_BATTERY_CABLE_OTG &&
+		 battery->cable_type != SEC_BATTERY_CABLE_POWER_SHARING &&
+		 !battery->slate_mode &&
+		 !battery->store_mode);
+
+	if (!is_charging_cable) {
+		battery->batt_full_capacity_blocked = false;
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, false);
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_DIRECT_POWER_MODE, false);
+		return;
+	}
+
+	if (battery->health != POWER_SUPPLY_HEALTH_GOOD)
+		return;
+
+	if (battery->pass_through) {
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_DIRECT_POWER_MODE, true);
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, false);
+		battery->batt_full_capacity_blocked = false;
+		if (!battery->charging_block ||
+		    battery->status != POWER_SUPPLY_STATUS_NOT_CHARGING) {
+			dev_info(battery->dev,
+				"%s: pass_through active -> CHARGING_OFF (cap=%d)\n",
+				__func__, battery->capacity);
+			sec_bat_full_cap_set_charging(battery, false);
+		}
+		return;
+	}
+
+	if (battery->misc_event & BATT_MISC_EVENT_DIRECT_POWER_MODE) {
+		sec_bat_set_misc_event(battery, BATT_MISC_EVENT_DIRECT_POWER_MODE, true);
+		if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING &&
+		    !(battery->batt_full_capacity < 100 &&
+		      battery->capacity >= battery->batt_full_capacity))
+			sec_bat_full_cap_set_charging(battery, true);
+	}
+
+	if (battery->batt_full_capacity < 100) {
+		if (battery->capacity >= battery->batt_full_capacity) {
+			if (!battery->batt_full_capacity_blocked ||
+			    !battery->charging_block ||
+			    battery->status != POWER_SUPPLY_STATUS_NOT_CHARGING) {
+				dev_info(battery->dev,
+					"%s: battery protection stop charging (cap=%d >= limit=%d)\n",
+					__func__, battery->capacity,
+					battery->batt_full_capacity);
+				battery->batt_full_capacity_blocked = true;
+				sec_bat_full_cap_set_charging(battery, false);
+			}
+			sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, true);
+		} else if (battery->batt_full_capacity_blocked &&
+			   battery->capacity <= battery->batt_full_capacity_rechg) {
+			dev_info(battery->dev,
+				"%s: battery protection resume charging (cap=%d <= rechg=%d, limit=%d)\n",
+				__func__, battery->capacity,
+				battery->batt_full_capacity_rechg,
+				battery->batt_full_capacity);
+			battery->batt_full_capacity_blocked = false;
+			sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, false);
+			if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING)
+				sec_bat_full_cap_set_charging(battery, true);
+		} else if (!battery->batt_full_capacity_blocked &&
+			   battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING) {
+			sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, false);
+			sec_bat_full_cap_set_charging(battery, true);
+		}
+	} else if (battery->batt_full_capacity_blocked ||
+		   (battery->misc_event & BATT_MISC_EVENT_FULL_CAPACITY)) {
+		dev_info(battery->dev,
+			"%s: battery protection cap cleared (cap=%d, soc_rechg=%d)\n",
+			__func__, battery->capacity, battery->batt_soc_rechg);
+		battery->batt_full_capacity_blocked = false;
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, false);
+		if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING)
+			sec_bat_full_cap_set_charging(battery, true);
+	}
+}
+
 static void sec_bat_monitor_work(
 				struct work_struct *work)
 {
@@ -4060,6 +4189,7 @@ skip_current_monitor:
 			sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING);
 		}
 	}
+	sec_bat_check_full_capacity_protect(battery);
 	power_supply_changed(battery->psy_bat);
 
 skip_monitor:
@@ -4331,6 +4461,9 @@ static void sec_bat_cable_work(struct work_struct *work)
 		battery->is_sysovlo = false;
 		battery->is_vbatovlo = false;
 		battery->is_abnormal_temp = false;
+		battery->batt_full_capacity_blocked = false;
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_FULL_CAPACITY, false);
+		sec_bat_sync_misc_bit(battery, BATT_MISC_EVENT_DIRECT_POWER_MODE, false);
 
 		if (sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING_OFF))
 			goto end_of_cable_work;
@@ -5469,6 +5602,18 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 	case FACTORY_VOLTAGE_REGULATION:
 		break;
 	case FACTORY_MODE_DISABLE:
+		break;
+	case BATT_FULL_CAPACITY:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%s\n",
+			battery->batt_full_capacity_str);
+		break;
+	case BATT_SOC_RECHG:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+			battery->batt_soc_rechg ? 1 : 0);
+		break;
+	case PASS_THROUGH:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+			battery->pass_through ? 1 : 0);
 		break;
 	default:
 		i = -EINVAL;
@@ -6807,6 +6952,60 @@ ssize_t sec_bat_store_attrs(
 			value.intval = x;
 			psy_do_property(battery->pdata->charger_name, set,
 				POWER_SUPPLY_EXT_PROP_DISABLE_FACTORY_MODE, value);
+			ret = count;
+		}
+		break;
+	case BATT_FULL_CAPACITY:
+		{
+			int cap = 100;
+			char opt[24] = {0, };
+			int parsed = sscanf(buf, "%d %23s", &cap, opt);
+
+			if (parsed >= 1 && cap >= 15 && cap <= 100) {
+				battery->batt_full_capacity = cap;
+				battery->batt_full_capacity_rechg = (cap < 100) ?
+					((cap > 15) ? (cap - 5) : 10) : 95;
+				if (parsed == 2)
+					snprintf(battery->batt_full_capacity_str,
+						sizeof(battery->batt_full_capacity_str),
+						"%d %s", cap, opt);
+				else
+					snprintf(battery->batt_full_capacity_str,
+						sizeof(battery->batt_full_capacity_str),
+						"%d", cap);
+				if (cap > battery->capacity)
+					battery->batt_full_capacity_blocked = false;
+				dev_info(battery->dev,
+					"%s: BATT_FULL_CAPACITY(%s, cap=%d, rechg=%d)\n",
+					__func__, battery->batt_full_capacity_str,
+					battery->batt_full_capacity,
+					battery->batt_full_capacity_rechg);
+				wake_lock(&battery->monitor_wake_lock);
+				queue_delayed_work(battery->monitor_wqueue,
+					&battery->monitor_work, 0);
+				ret = count;
+			}
+		}
+		break;
+	case BATT_SOC_RECHG:
+		if (sscanf(buf, "%10d\n", &x) == 1) {
+			battery->batt_soc_rechg = x ? true : false;
+			dev_info(battery->dev, "%s: BATT_SOC_RECHG(%d)\n",
+				__func__, battery->batt_soc_rechg);
+			wake_lock(&battery->monitor_wake_lock);
+			queue_delayed_work(battery->monitor_wqueue,
+				&battery->monitor_work, 0);
+			ret = count;
+		}
+		break;
+	case PASS_THROUGH:
+		if (sscanf(buf, "%10d\n", &x) == 1) {
+			battery->pass_through = x ? true : false;
+			dev_info(battery->dev, "%s: PASS_THROUGH(%d)\n",
+				__func__, battery->pass_through);
+			wake_lock(&battery->monitor_wake_lock);
+			queue_delayed_work(battery->monitor_wqueue,
+				&battery->monitor_work, 0);
 			ret = count;
 		}
 		break;
@@ -10394,6 +10593,13 @@ static int sec_battery_probe(struct platform_device *pdev)
 
 	battery->pdata->store_mode_charging_max = STORE_MODE_CHARGING_MAX;
 	battery->pdata->store_mode_charging_min = STORE_MODE_CHARGING_MIN;
+	battery->batt_full_capacity = 100;
+	battery->batt_full_capacity_rechg = 95;
+	strlcpy(battery->batt_full_capacity_str, "100",
+		sizeof(battery->batt_full_capacity_str));
+	battery->batt_soc_rechg = false;
+	battery->batt_full_capacity_blocked = false;
+	battery->pass_through = false;
 
 #if !defined(CONFIG_SEC_FACTORY)
 	if (sales_code_is("VZW")) {
