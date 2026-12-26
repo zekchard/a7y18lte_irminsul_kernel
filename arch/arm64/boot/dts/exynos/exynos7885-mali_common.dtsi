@@ -42,7 +42,7 @@
 		gpu_inter_frame_pm = <0>;
 		gpu_perf_gathering = <0>;
 		gpu_runtime_pm_delay_time = <50>;
-		gpu_dvfs_polling_time = <30>;
+		gpu_dvfs_polling_time = <20>;
 		gpu_pmqos_int_disable = <0>;
 		gpu_pmqos_mif_max_clock = <1794000>;
 		gpu_pmqos_mif_max_clock_base = <545000>;

@@ -286,6 +286,8 @@ static int gpu_dvfs_update_config_data_from_dt(struct kbase_device *kbdev)
 	gpu_update_config_data_int(np, "gpu_max_clock", &platform->gpu_max_clock);
 #ifdef CONFIG_CAL_IF
 	platform->gpu_max_clock_limit = (int)cal_dfs_get_max_freq(platform->g3d_cmu_cal_id);
+	if (platform->gpu_max_clock > platform->gpu_max_clock_limit)
+		platform->gpu_max_clock_limit = platform->gpu_max_clock;
 #else
 	gpu_update_config_data_int(np, "gpu_max_clock_limit", &platform->gpu_max_clock_limit);
 #endif
@@ -424,6 +426,21 @@ static int gpu_dvfs_update_asv_table(struct kbase_device *kbdev)
 				}
 			}
 		}
+	}
+	{
+		int highest_valid = 0;
+		for (j = 0; j < dvfs_table_row_num; j++) {
+			if (dvfs_table[j].clock > highest_valid)
+				highest_valid = dvfs_table[j].clock;
+		}
+		if (highest_valid > 0 && platform->gpu_max_clock > highest_valid) {
+			GPU_LOG(DVFS_WARNING, DUMMY, 0u, 0u,
+				"gpu_max_clock %d not in CAL table; clamping to %d\n",
+				platform->gpu_max_clock, highest_valid);
+			platform->gpu_max_clock = highest_valid;
+		}
+		if (platform->gpu_max_clock_limit > platform->gpu_max_clock)
+			platform->gpu_max_clock_limit = platform->gpu_max_clock;
 	}
 	return 0;
 }
