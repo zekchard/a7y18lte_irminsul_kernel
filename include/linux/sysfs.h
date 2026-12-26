@@ -20,6 +20,13 @@
 #include <linux/kobject_ns.h>
 #include <linux/stat.h>
 #include <linux/atomic.h>
+#include <asm/page.h>
+
+/* sysfs_emit() arrived in 4.13; it is a PAGE_SIZE-bounded snprintf(). */
+#ifndef sysfs_emit
+#define sysfs_emit(buf, fmt, ...) \
+	snprintf((buf), PAGE_SIZE, (fmt), ##__VA_ARGS__)
+#endif
 
 struct kobject;
 struct module;
