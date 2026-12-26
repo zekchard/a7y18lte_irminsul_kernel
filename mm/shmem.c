@@ -1406,6 +1406,15 @@ out_nomem:
 
 static int shmem_mmap(struct file *file, struct vm_area_struct *vma)
 {
+	struct shmem_inode_info *info = SHMEM_I(file_inode(file));
+
+	if (info->seals & F_SEAL_FUTURE_WRITE) {
+		if (vma->vm_flags & VM_SHARED) {
+			if (vma->vm_flags & VM_WRITE)
+				return -EPERM;
+			vma->vm_flags &= ~VM_MAYWRITE;
+		}
+	}
 	file_accessed(file);
 	vma->vm_ops = &shmem_vm_ops;
 	return 0;
@@ -1502,7 +1511,7 @@ shmem_write_begin(struct file *file, struct address_space *mapping,
 
 	/* i_mutex is held by caller */
 	if (unlikely(info->seals)) {
-		if (info->seals & F_SEAL_WRITE)
+		if (info->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
 			return -EPERM;
 		if ((info->seals & F_SEAL_GROW) && pos + len > inode->i_size)
 			return -EPERM;
@@ -1959,7 +1968,8 @@ continue_resched:
 #define F_ALL_SEALS (F_SEAL_SEAL | \
 		     F_SEAL_SHRINK | \
 		     F_SEAL_GROW | \
-		     F_SEAL_WRITE)
+		     F_SEAL_WRITE | \
+		     F_SEAL_FUTURE_WRITE)
 
 int shmem_add_seals(struct file *file, unsigned int seals)
 {

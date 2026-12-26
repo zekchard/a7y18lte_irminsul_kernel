@@ -1484,7 +1484,7 @@ static inline struct task_struct *get_next_thread(struct task_struct *tsk)
 				thread_group);
 }
 
-static void exynos_ss_dump_task_info(void)
+static void __maybe_unused exynos_ss_dump_task_info(void)
 {
 	struct task_struct *frst_tsk;
 	struct task_struct *curr_tsk;
@@ -2127,10 +2127,10 @@ static int exynos_ss_panic_handler(struct notifier_block *nb,
 #else
 	pr_emerg("exynos-snapshot: panic - normal[%s]\n", __func__);
 #endif
-	exynos_ss_dump_task_info();
+	/* exynos_ss_dump_task_info(); */
 	flush_cache_all();
 #ifdef CONFIG_SEC_DEBUG
-	sec_debug_panic_handler(buf, true);
+	sec_debug_panic_handler(buf, false);
 #endif
 	return 0;
 }

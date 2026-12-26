@@ -201,7 +201,7 @@ void panic(const char *fmt, ...)
 	 */
 	atomic_notifier_call_chain(&panic_notifier_list, 0, buf);
 
-	kmsg_dump(KMSG_DUMP_PANIC);
+	/* kmsg_dump(KMSG_DUMP_PANIC); */
 
 	exynos_ss_post_panic();
 
