@@ -5,7 +5,7 @@ export CROSS_COMPILE=../gcc-arm-8.3-2019.03-x86_64-aarch64-linux-gnu/bin/aarch64
 export ANDROID_MAJOR_VERSION=q
 
 KNAME=irminsul
-KVER=v0.2.2
+KVER=v0.2.3
 
 echo "  ___           _              _ ";
 echo " |_ _|_ _ _ __ (_)_ _  ____  _| |";
