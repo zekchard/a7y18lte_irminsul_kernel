@@ -63,6 +63,14 @@
 			compatible = "android,firmware";
 			fstab {
 				compatible = "android,fstab";
+				system_erofs {
+					compatible = "android,system";
+					dev = "/dev/block/platform/13500000.dwmmc0/by-name/SYSTEM";
+					mnt_point = "/system";
+					type = "erofs";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait";
+				};
 				system {
 					compatible = "android,system";
 					dev = "/dev/block/platform/13500000.dwmmc0/by-name/SYSTEM";
@@ -73,6 +81,13 @@
 				vendor {
 					compatible = "android,vendor";
 					dev = "/dev/block/platform/13500000.dwmmc0/by-name/VENDOR";
+					type = "ext4";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait";
+				};
+				odm {
+					compatible = "android,odm";
+					dev = "/dev/block/platform/13500000.dwmmc0/by-name/ODM";
 					type = "ext4";
 					mnt_flags = "ro";
 					fsmgr_flags = "wait";

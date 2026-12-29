@@ -3501,6 +3501,7 @@ static void ffs_func_unbind(struct usb_configuration *c,
 
 static struct usb_function *ffs_alloc(struct usb_function_instance *fi)
 {
+	struct f_fs_opts *opts = to_f_fs_opts(fi);
 	struct ffs_function *func;
 
 	ENTER();
@@ -3509,7 +3510,11 @@ static struct usb_function *ffs_alloc(struct usb_function_instance *fi)
 	if (unlikely(!func))
 		return ERR_PTR(-ENOMEM);
 
-	func->function.name    = "adb";
+	if (opts && opts->dev && opts->dev->name &&
+	    !strcmp(opts->dev->name, "fastboot"))
+		func->function.name = "fastboot";
+	else
+		func->function.name = "adb";
 
 	func->function.bind    = ffs_func_bind;
 	func->function.unbind  = ffs_func_unbind;

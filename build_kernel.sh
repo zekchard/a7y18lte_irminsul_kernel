@@ -29,7 +29,8 @@ do
 	    echo
 	    echo "Building $(make -s kernelversion)$LOCALVERSION"
 	    echo
-	    make exynos7885-a7y18lte_permissive_defconfig
+	    make exynos7885-a7y18lte_defconfig
+	    sed -i 's/# CONFIG_SECURITY_SELINUX_NEVER_ENFORCE is not set/CONFIG_SECURITY_SELINUX_NEVER_ENFORCE=y/g' .config
 	    make -j$(nproc --all)
 	    break
             ;;
